@@ -19,7 +19,7 @@ export const PageSEO = ({
   description,
   keywords,
   canonical,
-  ogImage = "https://wordtoimage.com/og-image-default.jpg",
+  ogImage = "https://wordtoimage.com/og-image.jpg",
   ogType = "website",
   noindex = false,
   structuredData,

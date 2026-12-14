@@ -14,8 +14,8 @@ const EXAMPLE_PROMPTS = [
 ];
 
 const ANIMATED_RESULTS = [
-  "/lovable-uploads/4034377e-d4f1-439d-b479-367253c12770.png",
-  "/lovable-uploads/99f5c8dc-6b8d-4daf-81a1-ff186d0ee10a.png",
+  "/lovable-uploads/8398d1f3-db95-4f78-b05e-1fbba4750e81.png",
+  "/lovable-uploads/ba65fc79-7bc8-40f0-81b9-d5ea5bc8d35a.png",
   "/lovable-uploads/53e8165c-d2db-4f0c-9509-f0e76e5c179f.png"
 ];
 

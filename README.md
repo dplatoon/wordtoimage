@@ -7,51 +7,33 @@ WordToImage is an AI-powered text-to-image generation platform that transforms t
 ## Getting Started
 ... (existing README content)
 
-## Deployment Workflow
+## Deployment (Cloudflare Workers, static assets)
 
-### 1. Sync Your Local (or Lovable) Changes to GitHub
+The site is a Vite SPA served as an assets-only Cloudflare Worker (`wrangler.jsonc`).
+Supabase (auth, database, edge functions) is unchanged and is deployed separately.
 
-#### If you're working in Lovable:
-- Click the Git / Sync button in the top-right corner of the Lovable editor.
-- Select the correct branch (usually main or master).
-- Click Push to GitHub.
+**Package manager:** npm. `package-lock.json` is the only lockfile; `.npmrc` sets
+`legacy-peer-deps=true` (drizzle-orm's optional React Native peers conflict with React 19).
+Do not commit `bun.lock`: Lovable's copy pins packages to a private registry that
+Cloudflare's builder cannot reach.
 
-#### If you're working locally:
+### Git-connected build (Workers Builds)
+- Build command: `npm run build`
+- Deploy command: `npx wrangler deploy`
+- Build variables: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_PROJECT_ID`
+  (publishable values only; never put the service-role key here)
+
+### Manual
 ```bash
-# In your project folder
-git status            # see changed files
-git add .             # stage all changes (or specify individual files)
-git commit -m "Describe your changes—e.g. 'Polish hero title and loading states'"
-git push origin main  # push to the main branch on GitHub
+npm ci
+npm run deploy
 ```
 
-### 2. Trigger (or Verify) the Vercel Deployment
+### One-time setup
+1. Attach `wordtoimage.com` and `www.wordtoimage.com` as custom domains on the Worker.
+2. Add a Redirect Rule: `www.wordtoimage.com/*` → `https://wordtoimage.com/${1}` (301).
+3. Supabase → Auth → URL Configuration: keep `https://wordtoimage.com` as Site URL and
+   add any `*.workers.dev` preview URL you test on to Redirect URLs.
+4. Stripe webhook endpoint stays on Supabase (`/functions/v1/stripe-webhook`); no change.
 
-Vercel automatically deploys from your GitHub repo's main branch.
-
-#### Automatic Deploy:
-- Head to your Vercel dashboard at https://vercel.com/dashboard.
-- Look for a new "Production" deployment in progress.
-
-#### Manual Redeploy (if needed):
-- In Vercel, select your WordToImage project → Deployments tab.
-- Find the most recent build and click Redeploy.
-
-### 3. Verify Live Site
-- Once deployment succeeds, visit your deployed site
-- Reload and confirm your changes are visible
-
-### Troubleshooting
-
-#### No new commit on GitHub?
-- Verify Git remote: `git remote -v`
-- Check current branch: `git branch`
-
-#### Vercel not picking up the push?
-- In Vercel Settings → Git, confirm GitHub integration
-- Re-authorize GitHub App if repo privacy changed
-
-#### Environment Variables
-- In Vercel Settings → Environment Variables
-- Ensure all secrets are defined for Production
-- Mirror new local variables in Vercel before deploying
+`public/_headers` sets security headers and long-lived caching for hashed `/assets/*`.
