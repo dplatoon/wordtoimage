@@ -19,7 +19,7 @@ function loadHandler(name: string, dependencies: Record<string, unknown>): Handl
     serve: (callback: Handler) => { handler = callback; },
     Deno: { env: { get: () => "test-configuration" } },
     console: { log: vi.fn(), error: vi.fn() },
-    Request, Response, Headers, TextEncoder, Uint8Array, crypto: webcrypto, btoa,
+    Request, Response, Headers, TextEncoder, Uint8Array, crypto: webcrypto, btoa, atob,
     hasPaidStyleAccess,
     ...dependencies,
   });
@@ -128,5 +128,80 @@ describe("Runware durable daily limits", () => {
     const handler = loadHandler("generate-runware-image", { createClient: () => ({ auth }), fetch, generateDalleImage });
     expect((await handler(request({ prompt: "A green meadow" }))).status).toBe(500);
     expect(generateDalleImage).not.toHaveBeenCalled();
+  });
+});
+describe("Lovable gateway endpoints reserve allowance atomically", () => {
+  const pngDataUrl = `data:image/png;base64,${btoa("png-bytes")}`;
+  const aiResponse = () => new Response(JSON.stringify({
+    choices: [{ message: { images: [{ image_url: { url: pngDataUrl } }] } }],
+  }));
+  const storage = {
+    from: () => ({
+      upload: async () => ({ data: {}, error: null }),
+      createSignedUrl: async () => ({ data: { signedUrl: "https://storage.test/signed" }, error: null }),
+    }),
+  };
+  function database(events: string[]) {
+    const inserted: Record<string, unknown>[] = [];
+    const from = (table: string) => {
+      events.push(`from:${table}`);
+      const query = {
+        insert: (row: Record<string, unknown>) => { inserted.push(row); return query; },
+        update: () => { events.push(`update:${table}`); return query; },
+        select: () => query, eq: () => query,
+        single: async () => ({ data: { ...inserted.at(-1) }, error: null }),
+        maybeSingle: async () => ({ data: null, error: null }),
+      };
+      return query;
+    };
+    return { from, inserted };
+  }
+  const endpoints = [
+    { name: "generate-image", body: { prompt: "A green meadow" } },
+    { name: "enhance-image", body: { imageUrl: "https://example.test/in.png", enhancementType: "upscale" } },
+  ];
+
+  describe.each(endpoints)("$name", ({ name, body }) => {
+    it.each([402, 429])("blocks the provider when allowance is denied with %s", async (status) => {
+      const fetch = vi.fn();
+      const events: string[] = [];
+      const rpc = vi.fn().mockResolvedValue({ data: { allowed: false, status, code: "DENIED" }, error: null });
+      const handler = loadHandler(name, { createClient: () => ({ auth, rpc, storage, ...database(events) }), fetch });
+      const response = await handler(request(body));
+      expect(response.status).toBe(status);
+      expect(rpc).toHaveBeenCalledWith("reserve_secure_generation", {
+        p_user_id: "verified-user", p_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(events).not.toContain("from:profiles");
+    });
+
+    it("fails closed when the usage check is unavailable", async () => {
+      const fetch = vi.fn();
+      const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: "unavailable" } });
+      const handler = loadHandler(name, { createClient: () => ({ auth, rpc, storage, ...database([]) }), fetch });
+      expect((await handler(request(body))).status).toBe(503);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("reserves before the provider, records the generation under the reserved id, never writes credits", async () => {
+      const events: string[] = [];
+      const db = database(events);
+      const rpc = vi.fn(async (fn: string, _args: { p_request_id?: string } = {}) => {
+        events.push(`rpc:${fn}`);
+        return { data: fn === "reserve_secure_generation" ? { allowed: true, tier: "free", credits_remaining: 4 } : null, error: null };
+      });
+      const fetch = vi.fn(async () => { events.push("provider"); return aiResponse(); });
+      const handler = loadHandler(name, { createClient: () => ({ auth, rpc, storage, ...db }), fetch });
+      const response = await handler(request(body));
+      expect(response.status).toBe(200);
+      expect(events.indexOf("rpc:reserve_secure_generation")).toBeLessThan(events.indexOf("provider"));
+      const reservedId = rpc.mock.calls.find(([fn]) => fn === "reserve_secure_generation")?.[1].p_request_id;
+      expect(reservedId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(db.inserted[0].id).toBe(reservedId);
+      expect(events).not.toContain("from:profiles");
+      expect(events).not.toContain("update:profiles");
+      expect((await response.json()).creditsRemaining).toBe(4);
+    });
   });
 });

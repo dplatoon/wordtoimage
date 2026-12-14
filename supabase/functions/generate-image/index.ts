@@ -18,6 +18,12 @@ function sanitizePrompt(input: string): string {
     .trim();
 }
 
+const ALLOWANCE_MESSAGES: Record<string, string> = {
+  INSUFFICIENT_CREDITS: "Insufficient credits. Please upgrade or wait for daily refresh.",
+  MONTHLY_LIMIT_EXCEEDED: "Monthly image limit reached for your plan.",
+  PROFILE_REQUIRED: "Your profile is not set up yet. Please sign in again.",
+};
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -79,28 +85,6 @@ serve(async (req) => {
 
     console.log("Generating image for user:", user.id);
 
-    // Check user credits
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("credits, subscription_tier")
-      .eq("id", user.id)
-      .single();
-
-    if (profileError) {
-      console.error("Profile error:", profileError);
-      return new Response(
-        JSON.stringify({ error: "Unable to process request. Please try again." }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 500 }
-      );
-    }
-
-    if (profile.subscription_tier === "free" && profile.credits <= 0) {
-      return new Response(
-        JSON.stringify({ error: "Insufficient credits. Please upgrade or wait for daily refresh." }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 402 }
-      );
-    }
-
     // Apply style template if provided
     let enhancedPrompt = prompt;
     if (style) {
@@ -133,6 +117,27 @@ serve(async (req) => {
     }
 
     console.log("Enhanced prompt:", enhancedPrompt);
+
+    // Reserve allowance atomically before any provider spend (locks the profile row).
+    const generationId = crypto.randomUUID();
+    const { data: allowance, error: allowanceError } = await supabase.rpc("reserve_secure_generation", {
+      p_user_id: user.id,
+      p_request_id: generationId,
+    });
+    if (allowanceError || !allowance) {
+      console.error("Allowance check error:", allowanceError);
+      return new Response(
+        JSON.stringify({ error: "Unable to verify image allowance", code: "USAGE_CHECK_FAILED" }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 503 }
+      );
+    }
+    if (allowance.allowed !== true) {
+      return new Response(
+        JSON.stringify({ error: ALLOWANCE_MESSAGES[allowance.code] ?? "Image allowance unavailable. Please check your plan and credits.", code: allowance.code }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: allowance.status ?? 403 }
+      );
+    }
+    const creditsRemaining = allowance.tier === "free" ? allowance.credits_remaining : "unlimited";
 
     // Generate image using Lovable AI Gateway
     const aiResponse = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
@@ -215,6 +220,7 @@ serve(async (req) => {
     const { data: generation, error: insertError } = await supabase
       .from("generations")
       .insert({
+        id: generationId,
         user_id: user.id,
         prompt,
         enhanced_prompt: enhancedPrompt,
@@ -235,18 +241,6 @@ serve(async (req) => {
       );
     }
 
-    // Deduct credit for free tier users
-    if (profile.subscription_tier === "free") {
-      const { error: updateError } = await supabase
-        .from("profiles")
-        .update({ credits: profile.credits - 1 })
-        .eq("id", user.id);
-
-      if (updateError) {
-        console.error("Credit update error:", updateError);
-      }
-    }
-
     // Log audit event for image generation
     const ipAddress = req.headers.get("x-forwarded-for") || req.headers.get("cf-connecting-ip") || "unknown";
     const userAgent = req.headers.get("user-agent") || "unknown";
@@ -261,7 +255,7 @@ serve(async (req) => {
         style: style || "none",
         resolution,
         prompt_length: prompt.length,
-        credits_remaining: profile.subscription_tier === "free" ? profile.credits - 1 : "unlimited",
+        credits_remaining: creditsRemaining,
       },
       p_ip_address: ipAddress,
       p_user_agent: userAgent,
@@ -273,7 +267,7 @@ serve(async (req) => {
       JSON.stringify({
         success: true,
         generation,
-        creditsRemaining: profile.subscription_tier === "free" ? profile.credits - 1 : "unlimited",
+        creditsRemaining: creditsRemaining,
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
