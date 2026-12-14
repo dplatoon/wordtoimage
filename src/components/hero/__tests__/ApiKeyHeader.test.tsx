@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
 
-import { render, fireEvent, screen } from '@testing-library/react';
+import { render, fireEvent, screen, cleanup } from '@testing-library/react';
+import { afterEach } from 'vitest';
+afterEach(cleanup);
 import { ApiKeyHeader } from '../ApiKeyHeader';
 import { describe, it, expect, vi } from 'vitest';
 

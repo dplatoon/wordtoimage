@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useImageGeneration } from '../useImageGeneration';
 import { generateImage } from '@/services/api/imageGeneration';
